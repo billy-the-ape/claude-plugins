@@ -110,6 +110,14 @@ A newly discovered blocker in unchanged code requires evidence of critical
 impact and an explanation of the miss. Follow-ups leave the initial nit
 backlog intact. The standalone skill cannot enforce a workflow pause.
 
+Existing PRs get a comprehensive pass on the next permitted run, even with
+legacy findings. Only a completed `v2 full` approval or change request starts
+focused reviews. Later completed `v2 focused` reviews advance the comparison
+commit. Incomplete reviews never advance it. The marker records the scope
+assigned by the workflow and the verdict, not independent proof of coverage.
+Legacy rounds still count toward escalation. If already paused, adjudicate
+before manually dispatching that full pass.
+
 The default limit is **eight consecutive change requests on distinct commits**.
 To override it in a calling repository, open **Settings → Secrets and variables
 → Actions → Variables** and create the repository variable
