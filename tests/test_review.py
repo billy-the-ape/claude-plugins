@@ -21,10 +21,10 @@ def review(n, event="REQUEST_CHANGES", login="github-actions[bot]"):
 
 
 class ReviewTest(unittest.TestCase):
-    def history(self, rows, manual=False, comments=()):
+    def history(self, rows, manual=False, comments=(), limit=""):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp, "outputs")
-            env = dict(RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(out), PR="1",
+            env = dict(ROUND_LIMIT=limit, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(out), PR="1",
                        REPO="example/project", HEAD_SHA="a" * 40,
                        EVENT_NAME="workflow_dispatch" if manual else "workflow_run")
             responses = [json.dumps([rows[:1], rows[1:]]), json.dumps([comments])]
@@ -42,24 +42,37 @@ class ReviewTest(unittest.TestCase):
             return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
     def test_initial(self):
-        self.assertEqual(self.history([]), dict(previous="", rounds="0", next_count="1"))
+        self.assertEqual(self.history([]), dict(previous="", rounds="0", at_limit="false", would_escalate="false"))
 
     def test_legacy_and_duplicate(self):
         old = dict(review(1), state="CHANGES_REQUESTED",
                    body="**CI:** passed\n<summary><b>Files read</b>: 1")
         rows = [old, review(2), review(2), review(3, "COMMENT"),
                 review(4, login="other"), dict(review(5), body="unrelated")]
-        result = self.history(rows)
+        result = self.history(rows, limit="3")
         self.assertEqual(result["rounds"], "2")
         self.assertEqual(result["previous"], review(2)["commit_id"])
-        self.assertEqual(result["next_count"], "3")
+        self.assertEqual(result["would_escalate"], "true")
 
     def test_pause_and_manual_review(self):
-        rows = [review(i) for i in range(3)]
+        rows = [review(i) for i in range(8)]
         self.assertEqual(self.history(rows)["paused"], "true")
         self.assertNotIn("paused", self.history(rows, manual=True))
-        self.assertEqual(self.history(rows + [review(4, "COMMENT")])["paused"], "true")
-        self.assertEqual(self.history(rows + [review(5, "APPROVE")])["rounds"], "0")
+        self.assertEqual(self.history(rows + [review(9, "COMMENT")])["paused"], "true")
+        self.assertEqual(self.history(rows + [review(10, "APPROVE")])["rounds"], "0")
+
+    def test_round_limits(self):
+        for limit, n in [("", 8), ("1", 1), ("12", 12)]:
+            rows = [review(i) for i in range(n)]
+            result = self.history(rows[:-1], limit=limit)
+            self.assertEqual(result["at_limit"], "false")
+            self.assertEqual(result["would_escalate"], "true")
+            self.assertEqual(self.history(rows, limit=limit)["paused"], "true")
+
+    def test_invalid_limits(self):
+        for value in ("0", "-1", "2.5", "eight"):
+            with self.assertRaisesRegex(ValueError, "CLAUDE_REVIEW_MAX_ROUNDS"):
+                self.history([], limit=value)
 
     def test_replies(self):
         comments = [dict(id=1, pull_request_review_id=2),
@@ -82,11 +95,12 @@ class ReviewTest(unittest.TestCase):
         payload = script[script.index("PAYLOAD=$("):script.index("# Prints GitHub")]
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, ".claude-review-verdict.json").write_text('{"summary":"test"}')
-            for count, event, hold in [(2, "REQUEST_CHANGES", False),
-                                       (3, "REQUEST_CHANGES", True), (3, "APPROVE", False)]:
+            for count, event, hold in [(7, "REQUEST_CHANGES", False),
+                                       (8, "REQUEST_CHANGES", True), (8, "APPROVE", False)]:
+                result = self.history([review(i) for i in range(count - 1)])
                 raw = subprocess.check_output(
                     ["bash", "-ec", payload + '\necho "$PAYLOAD"'], cwd=tmp,
-                    env=dict(os.environ, NEXT_COUNT=str(count), REVIEW_EVENT=event))
+                    env=dict(os.environ, ESCALATE=result["would_escalate"], REVIEW_EVENT=event))
                 body = json.loads(raw)["body"]
                 self.assertEqual("Escalated" in body, hold)
                 self.assertTrue(body.endswith(review(1, event)["body"]))
