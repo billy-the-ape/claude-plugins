@@ -102,6 +102,47 @@ alongside this one:
 one, and a workflow has nobody to approve a prompt — so a review that is allowed only
 to post comments cannot read the diff it was asked to review.
 
+## Focused follow-ups and escalation
+
+The reusable `.github/workflows/claude-review.yml` reviews the whole PR
+first. Later reviews check previous blockers, the delta and regressions.
+A newly discovered blocker in unchanged code requires evidence of critical
+impact and an explanation of the miss. Follow-ups leave the initial nit
+backlog intact. The standalone skill cannot enforce a workflow pause.
+
+Existing PRs get a comprehensive pass on the next permitted run, even with
+legacy findings. Only a completed `v2 full` approval or change request starts
+focused reviews. Later completed `v2 focused` reviews advance the comparison
+commit. Incomplete reviews never advance it. The marker records the scope
+assigned by the workflow and the verdict, not independent proof of coverage.
+Legacy rounds still count toward escalation. If already paused, adjudicate
+before manually dispatching that full pass.
+
+The default limit is **eight consecutive change requests on distinct commits**.
+To override it in a calling repository, open **Settings → Secrets and variables
+→ Actions → Variables** and create the repository variable
+`CLAUDE_REVIEW_MAX_ROUNDS` with a positive integer such as `12`. No caller
+YAML changes are needed. An unset or empty value uses eight. Invalid values
+stop the run before Claude starts. Changes apply to existing PR history
+on the next run.
+
+The change request that reaches the limit carries a visible
+handoff and fails the **Claude Code Review** commit status. Stop automated
+fixes there. Later automatic runs fail before invoking Claude. External
+fixers must honor this signal themselves. No review is auto-approved.
+
+After a human or independent reviewer adjudicates the blockers, use the
+caller's `workflow_dispatch` with `pr_number` to allow one review. Dispatch
+is the operator's acknowledgment. Rerunning automatic CI cannot override
+the pause. Callers need this manual trigger for recovery. Only a completed
+reviewer approval resets the count, including one posted as a comment due
+to GitHub permissions. Incomplete reviews and other authors are ignored.
+History uses marked GitHub Actions reviews and recognizes older approvals
+and change requests with the workflow's CI and Files read sections.
+
+No new secrets or token permissions are required. Test locally with Python 3,
+PyYAML, Bash and jq using `python3 -m unittest discover -s tests -v`.
+
 ## Updates
 
 Neither `plugin.json` sets a `version`, and that is deliberate. Users get a new copy
