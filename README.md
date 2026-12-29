@@ -110,7 +110,15 @@ A newly discovered blocker in unchanged code requires evidence of critical
 impact and an explanation of the miss. Follow-ups leave the initial nit
 backlog intact. The standalone skill cannot enforce a workflow pause.
 
-The third consecutive change request on distinct commits carries a visible
+The default limit is **eight consecutive change requests on distinct commits**.
+To override it in a calling repository, open **Settings → Secrets and variables
+→ Actions → Variables** and create the repository variable
+`CLAUDE_REVIEW_MAX_ROUNDS` with a positive integer such as `12`. No caller
+YAML changes are needed. An unset or empty value uses eight. Invalid values
+stop the run before Claude starts. Changes apply to existing PR history
+on the next run.
+
+The change request that reaches the limit carries a visible
 handoff and fails the **Claude Code Review** commit status. Stop automated
 fixes there. Later automatic runs fail before invoking Claude. External
 fixers must honor this signal themselves. No review is auto-approved.
