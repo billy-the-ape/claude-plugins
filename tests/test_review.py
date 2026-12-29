@@ -15,9 +15,9 @@ STEPS = yaml.safe_load(WORKFLOW.read_text())["jobs"]["review"]["steps"]
 RUN = {s["id"]: s["run"] for s in STEPS if "run" in s and "id" in s}
 
 
-def review(n, event="REQUEST_CHANGES", login="github-actions[bot]"):
+def review(n, event="REQUEST_CHANGES", login="github-actions[bot]", policy="v1"):
     return dict(id=n, commit_id=f"{n:040x}", user=dict(login=login),
-                body=f"<!-- ape-review:v1 {event} -->", state="COMMENTED")
+                body=f"<!-- ape-review:{policy} {event} -->", state="COMMENTED")
 
 
 class ReviewTest(unittest.TestCase):
@@ -42,7 +42,7 @@ class ReviewTest(unittest.TestCase):
             return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
     def test_initial(self):
-        self.assertEqual(self.history([]), dict(previous="", rounds="0", at_limit="false", would_escalate="false"))
+        self.assertEqual(self.history([]), dict(mode="full", baseline="", previous="", rounds="0", at_limit="false", would_escalate="false"))
 
     def test_legacy_and_duplicate(self):
         old = dict(review(1), state="CHANGES_REQUESTED",
@@ -50,14 +50,43 @@ class ReviewTest(unittest.TestCase):
         rows = [old, review(2), review(2), review(3, "COMMENT"),
                 review(4, login="other"), dict(review(5), body="unrelated")]
         result = self.history(rows, limit="3")
+        self.assertEqual(result["mode"], "full")
         self.assertEqual(result["rounds"], "2")
         self.assertEqual(result["previous"], review(2)["commit_id"])
         self.assertEqual(result["would_escalate"], "true")
 
+    def test_migration_preserves_count_and_advances_delta(self):
+        rows = [review(i) for i in range(6)]
+        self.assertEqual(self.history(rows)["mode"], "full")
+        rows.append(review(6, policy="v2 full"))
+        result = self.history(rows)
+        self.assertEqual(result["mode"], "focused")
+        self.assertEqual(result["rounds"], "7")
+        self.assertEqual(result["baseline"], rows[-1]["commit_id"])
+        rows.append(review(7, policy="v2 focused"))
+        self.assertEqual(self.history(rows)["paused"], "true")
+        self.assertEqual(self.history(rows, manual=True)["baseline"], rows[-1]["commit_id"])
+
+    def test_incomplete_or_untrusted_baseline(self):
+        rows = [review(1, "COMMENT", policy="v2 full"),
+                review(2, login="other", policy="v2 full"),
+                review(3, policy="v2 focused")]
+        self.assertEqual(self.history(rows)["mode"], "full")
+
+    def test_approval_resets_only_rounds(self):
+        rows = [review(1), review(2, "APPROVE", policy="v2 full"),
+                review(3, "COMMENT", policy="v2 focused")]
+        result = self.history(rows)
+        self.assertEqual(result["rounds"], "0")
+        self.assertEqual(result["mode"], "focused")
+        self.assertEqual(result["baseline"], rows[1]["commit_id"])
+
     def test_pause_and_manual_review(self):
         rows = [review(i) for i in range(8)]
         self.assertEqual(self.history(rows)["paused"], "true")
-        self.assertNotIn("paused", self.history(rows, manual=True))
+        manual = self.history(rows, manual=True)
+        self.assertNotIn("paused", manual)
+        self.assertEqual(manual["mode"], "full")
         self.assertEqual(self.history(rows + [review(9, "COMMENT")])["paused"], "true")
         self.assertEqual(self.history(rows + [review(10, "APPROVE")])["rounds"], "0")
 
@@ -97,10 +126,13 @@ class ReviewTest(unittest.TestCase):
             Path(tmp, ".claude-review-verdict.json").write_text('{"summary":"test"}')
             for count, event, hold in [(7, "REQUEST_CHANGES", False),
                                        (8, "REQUEST_CHANGES", True), (8, "APPROVE", False)]:
-                result = self.history([review(i) for i in range(count - 1)])
+                rows = [review(i) for i in range(count - 1)]
+                if count == 8:
+                    rows[-1] = review(count - 2, policy="v2 full")
+                result = self.history(rows)
                 raw = subprocess.check_output(
                     ["bash", "-ec", payload + '\necho "$PAYLOAD"'], cwd=tmp,
-                    env=dict(os.environ, ESCALATE=result["would_escalate"], REVIEW_EVENT=event))
+                    env=dict(os.environ, MODE=result["mode"], ESCALATE=result["would_escalate"], REVIEW_EVENT=event))
                 body = json.loads(raw)["body"]
                 self.assertEqual("Escalated" in body, hold)
-                self.assertTrue(body.endswith(review(1, event)["body"]))
+                self.assertTrue(body.endswith(review(1, event, policy="v2 " + result["mode"])["body"]))
