@@ -188,12 +188,17 @@ jobs:
           PR: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           EVENT_NAME: ${{ github.event_name }}
+          ROUND_LIMIT: ${{ vars.CLAUDE_REVIEW_MAX_ROUNDS }}
         run: |
           python3 -I - <<'PY'
           import json, os, re, subprocess
           from pathlib import Path
 
           env = os.environ
+          raw_limit = env["ROUND_LIMIT"] or "8"
+          if not re.fullmatch("[1-9][0-9]*", raw_limit):
+              raise ValueError("CLAUDE_REVIEW_MAX_ROUNDS must be a positive integer")
+          limit = int(raw_limit)
           endpoint = f"repos/{env['REPO']}/pulls/{env['PR']}"
 
           def pages(resource):
@@ -236,8 +241,9 @@ jobs:
 
           output("rounds", len(heads))
           output("previous", context[-1]["commit"] if context else "")
-          output("next_count", len(heads | {env["HEAD_SHA"]}))
-          if len(heads) >= 3 and env["EVENT_NAME"] != "workflow_dispatch":
+          output("at_limit", json.dumps(len(heads) >= limit))
+          output("would_escalate", json.dumps(len(heads | {env["HEAD_SHA"]}) >= limit))
+          if len(heads) >= limit and env["EVENT_NAME"] != "workflow_dispatch":
               output("paused", "true")
               raise SystemExit("Review paused for independent adjudication")
 
@@ -454,7 +460,7 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           SERVER: ${{ github.server_url }}
           CI_URL: ${{ steps.pr.outputs.ci_url }}
-          NEXT_COUNT: ${{ steps.history.outputs.next_count }}
+          ESCALATE: ${{ steps.history.outputs.would_escalate }}
           APPROVAL_NOTE: >-
             This review would have approved, but this repository does not allow
             GitHub Actions to approve pull requests, so it is posted as a comment.
@@ -476,7 +482,7 @@ jobs:
           # workflow_dispatch.
           CURRENT=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
           [[ "$CURRENT" == "$HEAD_SHA" ]] || exit 1
-          PAYLOAD=$(jq -c --argjson count "$NEXT_COUNT" --arg event "$REVIEW_EVENT" --arg sha "$HEAD_SHA" \
+          PAYLOAD=$(jq -c --argjson escalate "$ESCALATE" --arg event "$REVIEW_EVENT" --arg sha "$HEAD_SHA" \
             --arg blob "$SERVER/$REPO/blob/$HEAD_SHA" --arg ci_url "$CI_URL" '
             def link: "[`\(.)`](\($blob)/\(split("/") | map(@uri) | join("/")))";
             def section($title):
@@ -491,7 +497,7 @@ jobs:
             | {
                 event: $event, commit_id: $sha,
                 body: (
-                  (if $event == "REQUEST_CHANGES" and $count >= 3 then
+                  (if $event == "REQUEST_CHANGES" and $escalate then
                      ["**Escalated — stop automatic remediation.** A human or independent reviewer must adjudicate the remaining blockers before another cycle. After adjudication, dispatch a manual review."]
                    else [] end)
                   + [.summary]
@@ -568,7 +574,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HOLD: >-
             ${{ steps.history.outputs.paused == 'true' ||
-            (steps.verdict.outputs.event == 'COMMENT' && fromJSON(steps.history.outputs.rounds || '0') >= 3) || (steps.submit.outputs.event == 'REQUEST_CHANGES' && fromJSON(steps.history.outputs.next_count || '0') >= 3) }}
+            (steps.verdict.outputs.event == 'COMMENT' && steps.history.outputs.at_limit == 'true') ||
+            (steps.submit.outputs.event == 'REQUEST_CHANGES' && steps.history.outputs.would_escalate == 'true') }}
           JOB_STATUS: ${{ job.status }}
           # What was posted, which differs from the verdict when an APPROVE had
           # to go out as a COMMENT.
@@ -586,7 +593,7 @@ jobs:
           esac
           if [ "$HOLD" = true ]; then
             STATE=failure
-            DESC="Review paused after three rounds. Independent adjudication required."
+            DESC="Review round limit reached. Independent adjudication required."
             echo "$DESC Stop automated fixes. After adjudication, run a manual review for this PR." >> "$GITHUB_STEP_SUMMARY"
           fi
           gh api "repos/$REPO/statuses/$HEAD_SHA" \
