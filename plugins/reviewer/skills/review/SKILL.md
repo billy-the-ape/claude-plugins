@@ -82,7 +82,7 @@ possible. Revisit architecture only where the change alters it.
 
 Prior review alone never triggers an early stop. Other applicable upstream
 stop conditions still yield `COMMENT`. The reusable workflow handles escalation
-after three change-request rounds. Never approve to break a loop.
+at the configured limit (default eight change-request rounds). Never approve to break a loop.
 
 ## CI has already run — read it, do not reproduce it
 
